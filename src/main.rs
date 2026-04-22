@@ -82,20 +82,23 @@ impl Default for State {
 
 impl State {
     fn handle_command(&mut self, command: Command) {
-        // Query the focused pane synchronously instead of via list_clients(),
-        // because zellij 0.44 returns an empty client list whenever a scrollback
-        // edit pane is focused (see zellij-server/src/screen.rs get_layout_metadata).
-        // get_focused_pane_info() goes through a different path and reports the
-        // editor pane id correctly.
-        let focused_pane = get_focused_pane_info()
+        // Query the focused pane synchronously. Two reasons:
+        //   1. zellij 0.44 returns an empty list_clients() while a scrollback
+        //      edit pane is focused (see screen.rs get_layout_metadata) — this
+        //      API goes through a different path and returns the editor pane id.
+        //   2. If this plugin instance is orphaned (second client attached then
+        //      detached, zellij#4064), the call returns Err and we skip without
+        //      a stray move_focus, avoiding double-moves.
+        let Some((pane_id, info)) = get_focused_pane_info()
             .ok()
-            .and_then(|(_tab, pane_id)| get_pane_info(pane_id).map(|info| (pane_id, info)));
+            .and_then(|(_tab, pane_id)| get_pane_info(pane_id).map(|info| (pane_id, info)))
+        else {
+            return;
+        };
 
-        if let Some((pane_id, ref info)) = focused_pane {
-            if pane_is_vim(info) {
-                write_chars_to_pane_id(&self.command_to_keybind(&command), pane_id);
-                return;
-            }
+        if pane_is_vim(&info) {
+            write_chars_to_pane_id(&self.command_to_keybind(&command), pane_id);
+            return;
         }
 
         match command {

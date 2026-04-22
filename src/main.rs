@@ -1,12 +1,10 @@
 use zellij_tile::prelude::*;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 struct State {
     permissions_granted: bool,
-    current_term_command: Option<String>,
-    command_queue: VecDeque<Command>,
 
     // Configuration
     move_mod: Vec<Mod>,
@@ -43,32 +41,21 @@ impl ZellijPlugin for State {
             PermissionType::ChangeApplicationState,
             PermissionType::ReadApplicationState,
         ]);
-        subscribe(&[EventType::PermissionRequestResult, EventType::ListClients]);
+        subscribe(&[EventType::PermissionRequestResult]);
         if self.permissions_granted {
             hide_self();
         }
     }
 
     fn update(&mut self, event: Event) -> bool {
-        match event {
-            Event::ListClients(list) => {
-                self.current_term_command = term_command_from_client_list(list);
-
-                if !self.command_queue.is_empty() {
-                    let command = self.command_queue.pop_front().unwrap();
-                    self.execute_command(command);
-                }
+        if let Event::PermissionRequestResult(permission) = event {
+            self.permissions_granted = match permission {
+                PermissionStatus::Granted => true,
+                PermissionStatus::Denied => false,
+            };
+            if self.permissions_granted {
+                hide_self();
             }
-            Event::PermissionRequestResult(permission) => {
-                self.permissions_granted = match permission {
-                    PermissionStatus::Granted => true,
-                    PermissionStatus::Denied => false,
-                };
-                if self.permissions_granted {
-                    hide_self();
-                }
-            }
-            _ => {}
         }
         true
     }
@@ -85,8 +72,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             permissions_granted: false,
-            current_term_command: None,
-            command_queue: VecDeque::new(),
 
             move_mod: vec![Mod::Ctrl],
             resize_mod: vec![Mod::Alt],
@@ -97,14 +82,20 @@ impl Default for State {
 
 impl State {
     fn handle_command(&mut self, command: Command) {
-        self.command_queue.push_back(command);
-        list_clients();
-    }
+        // Query the focused pane synchronously instead of via list_clients(),
+        // because zellij 0.44 returns an empty client list whenever a scrollback
+        // edit pane is focused (see zellij-server/src/screen.rs get_layout_metadata).
+        // get_focused_pane_info() goes through a different path and reports the
+        // editor pane id correctly.
+        let focused_pane = get_focused_pane_info()
+            .ok()
+            .and_then(|(_tab, pane_id)| get_pane_info(pane_id).map(|info| (pane_id, info)));
 
-    fn execute_command(&mut self, command: Command) {
-        if self.current_pane_is_vim() {
-            write_chars(&self.command_to_keybind(&command));
-            return;
+        if let Some((pane_id, ref info)) = focused_pane {
+            if pane_is_vim(info) {
+                write_chars_to_pane_id(&self.command_to_keybind(&command), pane_id);
+                return;
+            }
         }
 
         match command {
@@ -114,15 +105,6 @@ impl State {
                 resize_focused_pane_with_direction(Resize::Increase, direction)
             }
         }
-    }
-
-    fn current_pane_is_vim(&self) -> bool {
-        if let Some(current_command) = &self.current_term_command {
-            if current_command == "nvim" || current_command == "vim" {
-                return true;
-            }
-        }
-        false
     }
 
     fn parse_configuration(&mut self, configuration: BTreeMap<String, String>) {
@@ -170,15 +152,17 @@ impl State {
     }
 }
 
-fn term_command_from_client_list(clients: Vec<ClientInfo>) -> Option<String> {
-    for c in clients {
-        if c.is_current_client {
-            let command = c.running_command.split(' ').next()?;
-            let command = command.split('/').next_back()?;
-            return Some(command.to_string());
-        }
-    }
-    None
+fn pane_is_vim(info: &PaneInfo) -> bool {
+    let Some(command) = info.terminal_command.as_deref() else {
+        return false;
+    };
+    let Some(first) = command.split(' ').next() else {
+        return false;
+    };
+    let Some(basename) = first.split('/').next_back() else {
+        return false;
+    };
+    basename == "nvim" || basename == "vim"
 }
 
 fn mod_to_kitty_protocol(modifier: &Mod) -> u8 {

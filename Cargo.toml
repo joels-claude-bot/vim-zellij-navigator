@@ -5,4 +5,4 @@ authors = ["Ruben Hias"]
 edition = "2018"
 
 [dependencies]
-zellij-tile = "0.42.2"
+zellij-tile = "0.44.1"
